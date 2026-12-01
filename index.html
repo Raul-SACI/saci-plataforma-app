@@ -9059,6 +9059,9 @@ function AdminVideos({ aulaActiva }) {
   const [dragOverTema, setDragOverTema] = useState(null);
   const [dragVid, setDragVid] = useState(null);        // { id, tema } video que se arrastra
   const [dragOverVid, setDragOverVid] = useState(null);
+  const [vencModal, setVencModal] = useState(null);    // { tema, total } para cambiar el vencimiento de todo un tema
+  const [vencFecha, setVencFecha] = useState('');
+  const [vencSaving, setVencSaving] = useState(false);
   const fileRef = useRef();
   const toast = useToast();
   // Chips con la config del video (vencimiento, precio de extensión, límite de vistas).
@@ -9311,6 +9314,33 @@ function AdminVideos({ aulaActiva }) {
     aplicarOrdenVideos(arr);
   };
 
+  // ── Vencimiento masivo por tema ──────────────────────────────────────────
+  const vencToInputLocal = (iso) => {
+    if (!iso) return '';
+    const d = new Date(iso); const z = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`;
+  };
+  const vencDefault = () => { const d = new Date(Date.now() + 7*24*3600000); const z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}T23:59`; };
+  const abrirVencTema = (tema) => {
+    const vids = videos.filter(v => v.tema_id === tema.id);
+    const conVenc = vids.find(v => v.vence_en);
+    setVencFecha(conVenc ? vencToInputLocal(conVenc.vence_en) : vencDefault());
+    setVencModal({ tema, total: vids.length });
+  };
+  // Aplica (o quita) el vencimiento a TODOS los videos del tema de una sola vez.
+  const aplicarVencTema = async (quitar) => {
+    const tema = vencModal?.tema;
+    if (!tema) return;
+    if (!quitar && !vencFecha) return toast('Elegí una fecha de vencimiento', 'error');
+    const iso = quitar ? null : new Date(vencFecha).toISOString();
+    setVencSaving(true);
+    const { error } = await supabase.from('videos').update({ vence_en: iso }).eq('aula_id', aulaActiva).eq('tema_id', tema.id);
+    setVencSaving(false);
+    if (error) return toast(error.message, 'error');
+    toast(quitar ? `Vencimiento quitado de los ${vencModal.total} videos del tema` : `Vencimiento actualizado en los ${vencModal.total} videos del tema ✅`, 'success');
+    setVencModal(null); load();
+  };
+
   const remove = async id => {
     // Aviso reforzado si el video tiene extensiones PAGAS: al borrarlo se pierde ese historial de cobros.
     let aviso = '¿Eliminar video?';
@@ -9433,6 +9463,7 @@ function AdminVideos({ aulaActiva }) {
                   </div>
                   <div style={{display:'flex',alignItems:'center',gap:10}}>
                     <span style={{fontSize:'0.78rem',color:'var(--text2)'}}>{tVids.length} videos</span>
+                    <button className="btn btn-ghost btn-sm" title="Cambiar el vencimiento de todos los videos de este tema" disabled={tVids.length===0} onClick={e => { e.stopPropagation(); abrirVencTema(t); }}>⌛ Vencimiento</button>
                     <button className="btn btn-ghost btn-sm" onClick={e => { e.stopPropagation(); openEditTema(t); }}>✏️</button>
                     <button className="btn btn-danger btn-sm" onClick={e => { e.stopPropagation(); deleteTema(t.id); }}>🗑️</button>
                     <span style={{color:'var(--text2)'}}>{isOpen?'▲':'▼'}</span>
@@ -9527,6 +9558,27 @@ function AdminVideos({ aulaActiva }) {
             </table>
           </div>
         )
+      )}
+
+      {/* Cambiar el vencimiento de TODOS los videos de un tema de una sola vez */}
+      {vencModal && (
+        <Modal title={`⌛ Vencimiento — ${vencModal.tema.nombre}`} onClose={() => setVencModal(null)}>
+          <div style={{fontSize:'0.84rem',color:'var(--text2)',marginBottom:12,lineHeight:1.5}}>
+            Esto cambia el vencimiento de los <b>{vencModal.total}</b> videos del tema <b>{vencModal.tema.nombre}</b> de una sola vez. A partir de esa fecha/hora, los alumnos dejan de ver esos videos (salvo que compren extensión).
+          </div>
+          <div className="form-group">
+            <label>⌛ Nueva fecha y hora de vencimiento</label>
+            <input type="datetime-local" value={vencFecha} onChange={e => { let v = e.target.value; if (v && v.slice(11,16) === '00:00') v = v.slice(0,11) + '23:59'; setVencFecha(v); }} />
+            <div style={{fontSize:'0.72rem',color:'var(--text2)',marginTop:4}}>Si ponés la hora en 00:00 se ajusta sola a las 23:59 de ese día.</div>
+          </div>
+          <div className="modal-footer" style={{justifyContent:'space-between'}}>
+            <button className="btn btn-danger btn-sm" onClick={() => aplicarVencTema(true)} disabled={vencSaving}>🚫 Quitar vencimiento</button>
+            <div style={{display:'flex',gap:10}}>
+              <button className="btn btn-ghost" onClick={() => setVencModal(null)} disabled={vencSaving}>Cancelar</button>
+              <button className="btn btn-primary" onClick={() => aplicarVencTema(false)} disabled={vencSaving}>{vencSaving ? '⏳ Aplicando...' : '💾 Aplicar a todo el tema'}</button>
+            </div>
+          </div>
+        </Modal>
       )}
 
             {/* Reproductor del video (para el docente) */}
