@@ -2112,12 +2112,24 @@ function AdminPlanificacion({ aulaActiva }) {
   const [form, setForm] = useState({ videos:'', videos_grabados:'', material:'', prueba:'', ejercicio:'', otros:'', color:'', horario_especial:'' });
   const [saving, setSaving] = useState(false);
   const [vista, setVista] = useState('almanaque');   // 'almanaque' | 'lista'
+  // Traer la planificación de otra aula
+  const [traerModal, setTraerModal] = useState(false);
+  const [traerAulas, setTraerAulas] = useState([]);
+  const [traerAula, setTraerAula] = useState('');
+  const [traerInfo, setTraerInfo] = useState(null);     // { total, mes } cantidad de días a copiar del origen
+  const [traerSoloMes, setTraerSoloMes] = useState(false); // false = toda la planificación; true = solo el mes visible
+  const [traerLoading, setTraerLoading] = useState(false);
+  const [traerSaving, setTraerSaving] = useState(false);
   const toast = useToast();
+
+  const rangoMes = () => ({
+    desde: `${año}-${String(mes+1).padStart(2,'0')}-01`,
+    hasta: `${año}-${String(mes+1).padStart(2,'0')}-${String(new Date(año, mes+1, 0).getDate()).padStart(2,'0')}`,
+  });
 
   const load = async () => {
     setLoading(true);
-    const desde = `${año}-${String(mes+1).padStart(2,'0')}-01`;
-    const hasta = `${año}-${String(mes+1).padStart(2,'0')}-${String(new Date(año, mes+1, 0).getDate()).padStart(2,'0')}`;
+    const { desde, hasta } = rangoMes();
     const { data } = await supabase.from('planificacion_docente').select('*').eq('aula_id', aulaActiva).gte('fecha',desde).lte('fecha',hasta);
     const map = {};
     (data||[]).forEach(d => { map[d.fecha] = d; });
@@ -2128,6 +2140,51 @@ function AdminPlanificacion({ aulaActiva }) {
   const fmtFecha = d => `${año}-${String(mes+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
   const todayStr = hoyISOArg();
   const navMes = dir => { let m=mes+dir,y=año; if(m<0){m=11;y--;} if(m>11){m=0;y++;} setMes(m);setAño(y); };
+
+  // Abre el modal para traer la planificación de otra aula.
+  const abrirTraer = async () => {
+    setTraerModal(true); setTraerAula(''); setTraerInfo(null); setTraerSoloMes(false);
+    const { data } = await supabase.from('aulas').select('id, nombre, estado').order('created_at', { ascending: false });
+    setTraerAulas((data || []).filter(a => a.id !== aulaActiva));
+  };
+  // Al elegir el aula origen (o cambiar el alcance), cuenta cuántos días tiene para copiar.
+  const contarOrigen = async (aulaId, soloMes) => {
+    if (!aulaId) { setTraerInfo(null); return; }
+    setTraerLoading(true);
+    let q = supabase.from('planificacion_docente').select('fecha', { count: 'exact', head: true }).eq('aula_id', aulaId);
+    if (soloMes) { const { desde, hasta } = rangoMes(); q = q.gte('fecha', desde).lte('fecha', hasta); }
+    const { count } = await q;
+    setTraerLoading(false);
+    setTraerInfo({ total: count || 0 });
+  };
+  // Copia la planificación del aula origen a la actual (sobrescribe los días que ya existan).
+  const copiarPlanificacion = async () => {
+    if (!traerAula) return toast('Elegí el aula de origen', 'error');
+    setTraerSaving(true);
+    try {
+      let qs = supabase.from('planificacion_docente').select('*').eq('aula_id', traerAula);
+      if (traerSoloMes) { const { desde, hasta } = rangoMes(); qs = qs.gte('fecha', desde).lte('fecha', hasta); }
+      const { data: src, error: e1 } = await qs;
+      if (e1) throw e1;
+      if (!src || !src.length) { toast('Esa aula no tiene planificación para copiar' + (traerSoloMes ? ' en este mes' : ''), 'info'); setTraerSaving(false); return; }
+      // Días ya existentes en el aula destino (para sobrescribir en vez de duplicar).
+      let qd = supabase.from('planificacion_docente').select('id, fecha').eq('aula_id', aulaActiva);
+      if (traerSoloMes) { const { desde, hasta } = rangoMes(); qd = qd.gte('fecha', desde).lte('fecha', hasta); }
+      const { data: dst } = await qd;
+      const existente = {}; (dst || []).forEach(d => { existente[d.fecha] = d.id; });
+      const campos = ['fecha','color','horario_especial','videos','videos_grabados','material','prueba','ejercicio','otros'];
+      const inserts = [];
+      for (const row of src) {
+        const payload = {}; campos.forEach(c => { payload[c] = row[c] ?? null; }); payload.aula_id = aulaActiva;
+        if (existente[row.fecha]) { await supabase.from('planificacion_docente').update(payload).eq('id', existente[row.fecha]); }
+        else inserts.push(payload);
+      }
+      if (inserts.length) { const { error: e2 } = await supabase.from('planificacion_docente').insert(inserts); if (e2) throw e2; }
+      toast(`Planificación copiada (${src.length} día${src.length !== 1 ? 's' : ''}) ✅`, 'success');
+      setTraerModal(false); load();
+    } catch (e) { toast('No se pudo copiar: ' + (e.message || ''), 'error'); }
+    finally { setTraerSaving(false); }
+  };
 
   const openDay = fecha => {
     const ex = planDocente[fecha];
@@ -2161,12 +2218,15 @@ function AdminPlanificacion({ aulaActiva }) {
     <div className="page-content fade-in">
       <div className="page-header" style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',flexWrap:'wrap',gap:10}}>
         <div><div className="page-title">📅 Planificación</div><div className="page-subtitle">Cronograma mensual del curso</div></div>
-        <button className="btn btn-ghost btn-sm" onClick={() => {
-          const pv = {};
-          Object.entries(planDocente).forEach(([f, dd]) => { PLAN_CAMPOS.forEach(c => { if (dd[c.key]) (pv[f] = pv[f] || []).push({ icon: c.icon, label: c.label, texto: dd[c.key], ok: false }); }); });
-          if (vista === 'lista') descargarPlanificacionListaPDF({ mes, año, planDocente, personalView: pv });
-          else descargarPlanificacionPDF({ mes, año, planDocente, personalView: pv });
-        }}>⬇️ Descargar PDF ({vista === 'lista' ? 'lista' : 'almanaque'})</button>
+        <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+          <button className="btn btn-ghost btn-sm" onClick={abrirTraer}>📥 Traer de otra aula</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => {
+            const pv = {};
+            Object.entries(planDocente).forEach(([f, dd]) => { PLAN_CAMPOS.forEach(c => { if (dd[c.key]) (pv[f] = pv[f] || []).push({ icon: c.icon, label: c.label, texto: dd[c.key], ok: false }); }); });
+            if (vista === 'lista') descargarPlanificacionListaPDF({ mes, año, planDocente, personalView: pv });
+            else descargarPlanificacionPDF({ mes, año, planDocente, personalView: pv });
+          }}>⬇️ Descargar PDF ({vista === 'lista' ? 'lista' : 'almanaque'})</button>
+        </div>
       </div>
       <CaminoExamen aulaId={aulaActiva} esAdmin={true} />
       <div style={{display:'flex',alignItems:'center',gap:16,marginBottom:14,justifyContent:'center'}}>
@@ -2270,6 +2330,36 @@ function AdminPlanificacion({ aulaActiva }) {
             </div>
           );
         })()
+      )}
+      {traerModal && (
+        <Modal title="📥 Traer planificación de otra aula" onClose={() => setTraerModal(false)}>
+          <div style={{fontSize:'0.84rem',color:'var(--text2)',marginBottom:12,lineHeight:1.5}}>
+            Copia la planificación de otra aula a <b>esta</b>. Los días que ya tengas cargados en esta aula se <b>sobrescriben</b>; el resto se mantiene.
+          </div>
+          <div className="form-group">
+            <label>Aula de origen</label>
+            <select value={traerAula} onChange={e => { setTraerAula(e.target.value); contarOrigen(e.target.value, traerSoloMes); }}>
+              <option value="">— Elegí un aula —</option>
+              {traerAulas.map(a => <option key={a.id} value={a.id}>{a.nombre}{a.estado === 'cerrada' ? ' (cerrada)' : ''}</option>)}
+            </select>
+          </div>
+          <div className="form-group">
+            <label>¿Qué copiar?</label>
+            <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+              <button type="button" className={!traerSoloMes ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'} onClick={() => { setTraerSoloMes(false); if (traerAula) contarOrigen(traerAula, false); }}>📅 Toda la planificación</button>
+              <button type="button" className={traerSoloMes ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'} onClick={() => { setTraerSoloMes(true); if (traerAula) contarOrigen(traerAula, true); }}>Solo {PLAN_MESES[mes]} {año}</button>
+            </div>
+          </div>
+          {traerAula && (
+            <div style={{fontSize:'0.84rem',color:'var(--text2)',background:'var(--surface2)',borderRadius:10,padding:'10px 14px',marginBottom:8}}>
+              {traerLoading ? '⏳ Contando...' : traerInfo ? (traerInfo.total > 0 ? <>Se van a copiar <b style={{color:'var(--text)'}}>{traerInfo.total}</b> día{traerInfo.total !== 1 ? 's' : ''} planificado{traerInfo.total !== 1 ? 's' : ''}{traerSoloMes ? ` de ${PLAN_MESES[mes]} ${año}` : ''}.</> : <>Esa aula no tiene planificación{traerSoloMes ? ' en este mes' : ''}.</>) : ''}
+            </div>
+          )}
+          <div className="modal-footer">
+            <button className="btn btn-ghost" onClick={() => setTraerModal(false)} disabled={traerSaving}>Cancelar</button>
+            <button className="btn btn-primary" onClick={copiarPlanificacion} disabled={traerSaving || !traerAula || (traerInfo && traerInfo.total === 0)}>{traerSaving ? '⏳ Copiando...' : '📥 Copiar a esta aula'}</button>
+          </div>
+        </Modal>
       )}
       {modal && (
         <Modal title={`📅 ${String(parseInt(modal.fecha.split('-')[2])).padStart(2,'0')} de ${PLAN_MESES[mes]} ${año}`} onClose={() => setModal(null)}>
