@@ -2116,11 +2116,19 @@ function AdminPlanificacion({ aulaActiva }) {
   const [traerModal, setTraerModal] = useState(false);
   const [traerAulas, setTraerAulas] = useState([]);
   const [traerAula, setTraerAula] = useState('');
-  const [traerInfo, setTraerInfo] = useState(null);     // { total, mes } cantidad de días a copiar del origen
+  const [traerInfo, setTraerInfo] = useState(null);     // { total, primera, ultima } del origen
   const [traerSoloMes, setTraerSoloMes] = useState(false); // false = toda la planificación; true = solo el mes visible
+  const [traerModo, setTraerModo] = useState('mismas');  // 'mismas' = mismas fechas · 'correr' = correr a partir de una fecha
+  const [traerDesde, setTraerDesde] = useState('');      // fecha destino donde cae el primer día del origen
   const [traerLoading, setTraerLoading] = useState(false);
   const [traerSaving, setTraerSaving] = useState(false);
+  const [moverFecha, setMoverFecha] = useState('');      // destino para "mover este día a otra fecha"
+  const [moviendoDia, setMoviendoDia] = useState(false);
   const toast = useToast();
+
+  // Helpers de fecha (YYYY-MM-DD, sin huso): sumar días y diferencia en días.
+  const addDiasISO = (iso, n) => { const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() + n); const z = x => String(x).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}`; };
+  const diasEntreISO = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000);
 
   const rangoMes = () => ({
     desde: `${año}-${String(mes+1).padStart(2,'0')}-01`,
@@ -2143,23 +2151,26 @@ function AdminPlanificacion({ aulaActiva }) {
 
   // Abre el modal para traer la planificación de otra aula.
   const abrirTraer = async () => {
-    setTraerModal(true); setTraerAula(''); setTraerInfo(null); setTraerSoloMes(false);
+    setTraerModal(true); setTraerAula(''); setTraerInfo(null); setTraerSoloMes(false); setTraerModo('mismas'); setTraerDesde('');
     const { data } = await supabase.from('aulas').select('id, nombre, estado').order('created_at', { ascending: false });
     setTraerAulas((data || []).filter(a => a.id !== aulaActiva));
   };
-  // Al elegir el aula origen (o cambiar el alcance), cuenta cuántos días tiene para copiar.
+  // Al elegir el aula origen (o cambiar el alcance), trae la cantidad y el primer/último día.
   const contarOrigen = async (aulaId, soloMes) => {
     if (!aulaId) { setTraerInfo(null); return; }
     setTraerLoading(true);
-    let q = supabase.from('planificacion_docente').select('fecha', { count: 'exact', head: true }).eq('aula_id', aulaId);
+    let q = supabase.from('planificacion_docente').select('fecha').eq('aula_id', aulaId);
     if (soloMes) { const { desde, hasta } = rangoMes(); q = q.gte('fecha', desde).lte('fecha', hasta); }
-    const { count } = await q;
+    const { data } = await q;
+    const fechas = (data || []).map(r => r.fecha).filter(Boolean).sort();
     setTraerLoading(false);
-    setTraerInfo({ total: count || 0 });
+    setTraerInfo({ total: fechas.length, primera: fechas[0] || null, ultima: fechas[fechas.length - 1] || null });
   };
-  // Copia la planificación del aula origen a la actual (sobrescribe los días que ya existan).
+  // Copia la planificación del aula origen a la actual. Si se eligió "correr", desplaza las fechas
+  // de modo que el primer día del origen caiga en la fecha elegida (manteniendo las distancias).
   const copiarPlanificacion = async () => {
     if (!traerAula) return toast('Elegí el aula de origen', 'error');
+    if (traerModo === 'correr' && !traerDesde) return toast('Elegí la fecha donde empieza la planificación copiada', 'error');
     setTraerSaving(true);
     try {
       let qs = supabase.from('planificacion_docente').select('*').eq('aula_id', traerAula);
@@ -2167,16 +2178,22 @@ function AdminPlanificacion({ aulaActiva }) {
       const { data: src, error: e1 } = await qs;
       if (e1) throw e1;
       if (!src || !src.length) { toast('Esa aula no tiene planificación para copiar' + (traerSoloMes ? ' en este mes' : ''), 'info'); setTraerSaving(false); return; }
-      // Días ya existentes en el aula destino (para sobrescribir en vez de duplicar).
-      let qd = supabase.from('planificacion_docente').select('id, fecha').eq('aula_id', aulaActiva);
-      if (traerSoloMes) { const { desde, hasta } = rangoMes(); qd = qd.gte('fecha', desde).lte('fecha', hasta); }
-      const { data: dst } = await qd;
+      // Offset de corrimiento (en días) respecto del primer día planificado del origen.
+      let offset = 0;
+      if (traerModo === 'correr') {
+        const primera = src.map(r => r.fecha).filter(Boolean).sort()[0];
+        offset = diasEntreISO(primera, traerDesde);
+      }
+      // Días ya existentes en el aula destino (todas las fechas, para no duplicar al sobrescribir).
+      const { data: dst } = await supabase.from('planificacion_docente').select('id, fecha').eq('aula_id', aulaActiva);
       const existente = {}; (dst || []).forEach(d => { existente[d.fecha] = d.id; });
-      const campos = ['fecha','color','horario_especial','videos','videos_grabados','material','prueba','ejercicio','otros'];
+      const campos = ['color','horario_especial','videos','videos_grabados','material','prueba','ejercicio','otros'];
       const inserts = [];
       for (const row of src) {
-        const payload = {}; campos.forEach(c => { payload[c] = row[c] ?? null; }); payload.aula_id = aulaActiva;
-        if (existente[row.fecha]) { await supabase.from('planificacion_docente').update(payload).eq('id', existente[row.fecha]); }
+        const nuevaFecha = offset ? addDiasISO(row.fecha, offset) : row.fecha;
+        const payload = { fecha: nuevaFecha, aula_id: aulaActiva };
+        campos.forEach(c => { payload[c] = row[c] ?? null; });
+        if (existente[nuevaFecha]) { await supabase.from('planificacion_docente').update(payload).eq('id', existente[nuevaFecha]); }
         else inserts.push(payload);
       }
       if (inserts.length) { const { error: e2 } = await supabase.from('planificacion_docente').insert(inserts); if (e2) throw e2; }
@@ -2185,10 +2202,36 @@ function AdminPlanificacion({ aulaActiva }) {
     } catch (e) { toast('No se pudo copiar: ' + (e.message || ''), 'error'); }
     finally { setTraerSaving(false); }
   };
+  // Mueve lo planificado de este día a otra fecha (con el contenido que esté cargado en el modal).
+  const moverDiaA = async () => {
+    if (!moverFecha) return toast('Elegí la fecha destino', 'error');
+    if (moverFecha === modal.fecha) return toast('Es el mismo día', 'info');
+    const contenido = {
+      color: form.color || null, horario_especial: form.horario_especial.trim() || null,
+      videos: form.videos.trim() || null, videos_grabados: form.videos_grabados.trim() || null,
+      material: form.material.trim() || null, prueba: form.prueba.trim() || null,
+      ejercicio: form.ejercicio.trim() || null, otros: form.otros.trim() || null,
+    };
+    const vacio = Object.values(contenido).every(v => !v);
+    if (vacio) return toast('Este día no tiene nada planificado para mover', 'info');
+    setMoviendoDia(true);
+    try {
+      const { data: tgt } = await supabase.from('planificacion_docente').select('id').eq('fecha', moverFecha).eq('aula_id', aulaActiva).maybeSingle();
+      if (tgt?.id && !confirm(`El ${moverFecha.split('-').reverse().join('/')} ya tiene planificación. ¿Reemplazarla con la de este día?`)) { setMoviendoDia(false); return; }
+      const payload = { fecha: moverFecha, aula_id: aulaActiva, ...contenido };
+      if (tgt?.id) { const { error } = await supabase.from('planificacion_docente').update(payload).eq('id', tgt.id); if (error) throw error; }
+      else { const { error } = await supabase.from('planificacion_docente').insert(payload); if (error) throw error; }
+      if (modal.id) await supabase.from('planificacion_docente').delete().eq('id', modal.id);
+      toast(`Movido al ${moverFecha.split('-').reverse().join('/')} ✅`, 'success');
+      setModal(null); load();
+    } catch (e) { toast('No se pudo mover: ' + (e.message || ''), 'error'); }
+    finally { setMoviendoDia(false); }
+  };
 
   const openDay = fecha => {
     const ex = planDocente[fecha];
     setModal({ fecha, id: ex?.id||null });
+    setMoverFecha('');
     setForm({ videos: ex?.videos||'', videos_grabados: ex?.videos_grabados||'', material: ex?.material||'', prueba: ex?.prueba||'', ejercicio: ex?.ejercicio||'', otros: ex?.otros||'', color: ex?.color||'', horario_especial: ex?.horario_especial||'' });
   };
 
@@ -2350,14 +2393,35 @@ function AdminPlanificacion({ aulaActiva }) {
               <button type="button" className={traerSoloMes ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'} onClick={() => { setTraerSoloMes(true); if (traerAula) contarOrigen(traerAula, true); }}>Solo {PLAN_MESES[mes]} {año}</button>
             </div>
           </div>
+          <div className="form-group">
+            <label>¿En qué fechas?</label>
+            <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+              <button type="button" className={traerModo === 'mismas' ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'} onClick={() => setTraerModo('mismas')}>Mismas fechas</button>
+              <button type="button" className={traerModo === 'correr' ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'} onClick={() => setTraerModo('correr')}>↔ Correr las fechas</button>
+            </div>
+            {traerModo === 'correr' && (
+              <div style={{marginTop:8}}>
+                <div style={{fontSize:'0.78rem',color:'var(--text2)',marginBottom:4}}>El <b>primer día planificado</b> del origen{traerInfo?.primera ? ` (${traerInfo.primera.split('-').reverse().join('/')})` : ''} pasa a ser:</div>
+                <input type="date" value={traerDesde} onChange={e => setTraerDesde(e.target.value)} style={{maxWidth:200}} />
+                <div style={{fontSize:'0.72rem',color:'var(--text2)',marginTop:4}}>El resto de los días se corre la misma cantidad, manteniendo las distancias entre clases. Tip: elegí un día de la <b>misma semana</b> (mismo día de semana) para que todo caiga en los mismos días.</div>
+              </div>
+            )}
+          </div>
           {traerAula && (
             <div style={{fontSize:'0.84rem',color:'var(--text2)',background:'var(--surface2)',borderRadius:10,padding:'10px 14px',marginBottom:8}}>
-              {traerLoading ? '⏳ Contando...' : traerInfo ? (traerInfo.total > 0 ? <>Se van a copiar <b style={{color:'var(--text)'}}>{traerInfo.total}</b> día{traerInfo.total !== 1 ? 's' : ''} planificado{traerInfo.total !== 1 ? 's' : ''}{traerSoloMes ? ` de ${PLAN_MESES[mes]} ${año}` : ''}.</> : <>Esa aula no tiene planificación{traerSoloMes ? ' en este mes' : ''}.</>) : ''}
+              {traerLoading ? '⏳ Contando...' : traerInfo ? (traerInfo.total > 0 ? (
+                <>
+                  Se van a copiar <b style={{color:'var(--text)'}}>{traerInfo.total}</b> día{traerInfo.total !== 1 ? 's' : ''} planificado{traerInfo.total !== 1 ? 's' : ''}{traerSoloMes ? ` de ${PLAN_MESES[mes]} ${año}` : ''}.
+                  {traerModo === 'correr' && traerDesde && traerInfo.primera && traerInfo.ultima && (
+                    <div style={{marginTop:4}}>Quedan entre el <b style={{color:'var(--text)'}}>{traerDesde.split('-').reverse().join('/')}</b> y el <b style={{color:'var(--text)'}}>{addDiasISO(traerInfo.ultima, diasEntreISO(traerInfo.primera, traerDesde)).split('-').reverse().join('/')}</b>.</div>
+                  )}
+                </>
+              ) : <>Esa aula no tiene planificación{traerSoloMes ? ' en este mes' : ''}.</>) : ''}
             </div>
           )}
           <div className="modal-footer">
             <button className="btn btn-ghost" onClick={() => setTraerModal(false)} disabled={traerSaving}>Cancelar</button>
-            <button className="btn btn-primary" onClick={copiarPlanificacion} disabled={traerSaving || !traerAula || (traerInfo && traerInfo.total === 0)}>{traerSaving ? '⏳ Copiando...' : '📥 Copiar a esta aula'}</button>
+            <button className="btn btn-primary" onClick={copiarPlanificacion} disabled={traerSaving || !traerAula || (traerInfo && traerInfo.total === 0) || (traerModo === 'correr' && !traerDesde)}>{traerSaving ? '⏳ Copiando...' : '📥 Copiar a esta aula'}</button>
           </div>
         </Modal>
       )}
@@ -2397,6 +2461,15 @@ function AdminPlanificacion({ aulaActiva }) {
             </div>
           </div>
           <div style={{fontSize:'0.74rem',color:'var(--text2)',marginTop:2,marginBottom:8}}>Dejá todos los campos vacíos para eliminar la planificación de este día.</div>
+          {/* Mover lo planificado de este día a otra fecha */}
+          <div style={{borderTop:'1px solid var(--border)',paddingTop:12,marginBottom:12}}>
+            <label style={{display:'block',fontSize:'0.82rem',fontWeight:600,marginBottom:6}}>↔ Pasar lo planificado a otro día</label>
+            <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+              <input type="date" value={moverFecha} onChange={e => setMoverFecha(e.target.value)} style={{maxWidth:180}} />
+              <button className="btn btn-ghost btn-sm" onClick={moverDiaA} disabled={moviendoDia || !moverFecha}>{moviendoDia ? '⏳ Moviendo...' : '↔ Mover'}</button>
+            </div>
+            <div style={{fontSize:'0.72rem',color:'var(--text2)',marginTop:4}}>Mueve todo el contenido de este día (con los cambios que tengas sin guardar) a la fecha elegida y lo quita de acá.</div>
+          </div>
           <div style={{display:'flex',gap:10,justifyContent:'flex-end'}}>
             <button className="btn btn-ghost" onClick={()=>setModal(null)}>Cancelar</button>
             <button className="btn btn-primary" onClick={save} disabled={saving}>{saving?'⏳...':'💾 Guardar'}</button>
