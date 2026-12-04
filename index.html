@@ -1772,10 +1772,12 @@ function LoginPage({ onLogin }) {
         const { data: al } = await supabase.from('alumnos').select('*').eq('email', email).single();
         alumno = al;
 
-        // Si el alumno pertenece a un aula cerrada, no puede ingresar.
+        // Si el alumno pertenece a un aula cerrada (o cuya fecha de fin ya pasó), no puede ingresar.
         if (alumno?.aula_id) {
-          const { data: aula } = await supabase.from('aulas').select('nombre, estado').eq('id', alumno.aula_id).single();
-          if (aula?.estado === 'cerrada') {
+          const { data: aula } = await supabase.from('aulas').select('nombre, estado, fecha_fin').eq('id', alumno.aula_id).single();
+          const vencioFin = aula?.fecha_fin && aula.fecha_fin < hoyISOArg();
+          if (aula?.estado === 'cerrada' || vencioFin) {
+            if (vencioFin && aula?.estado !== 'cerrada') { try { await supabase.from('aulas').update({ estado: 'cerrada' }).eq('id', alumno.aula_id); } catch (_) {} }
             await supabase.auth.signOut();
             setLoading(false);
             setBloqueado(aula.nombre || '');
@@ -7009,7 +7011,19 @@ function AdminAulas({ aulaActiva, setAulaActiva }) {
 
   const load = async () => {
     const { data } = await supabase.from('aulas').select('*').order('created_at', { ascending: false });
-    setAulas(data || []);
+    let aulasList = data || [];
+    // Auto-cierre: las aulas cuya "fecha fin" ya pasó y siguen activas se cierran solas.
+    const hoy = hoyISOArg();
+    const vencidas = aulasList.filter(a => a.fecha_fin && a.fecha_fin < hoy && a.estado !== 'cerrada');
+    if (vencidas.length) {
+      try {
+        await Promise.all(vencidas.map(a => supabase.from('aulas').update({ estado: 'cerrada' }).eq('id', a.id)));
+        const ids = new Set(vencidas.map(a => a.id));
+        aulasList = aulasList.map(a => ids.has(a.id) ? { ...a, estado: 'cerrada' } : a);
+        toast(`${vencidas.length} aula(s) se cerraron automáticamente porque pasó su fecha de fin`, 'info');
+      } catch (_) {}
+    }
+    setAulas(aulasList);
     // Contar alumnos actuales por aula + total histórico (los que alguna vez estuvieron).
     const [{ data: als }, { data: hist }] = await Promise.all([
       supabase.from('alumnos').select('id, aula_id'),
@@ -7194,7 +7208,7 @@ function AdminAulas({ aulaActiva, setAulaActiva }) {
               <div className="form-group">
                 <label>Fecha de fin (opcional)</label>
                 <input type="date" value={form.fecha_fin} onChange={e=>setForm(p=>({...p,fecha_fin:e.target.value}))} />
-                <div style={{fontSize:'0.75rem',color:'var(--text2)',marginTop:4}}>Informativa: el aula se cierra manualmente con el botón "Cerrar"</div>
+                <div style={{fontSize:'0.75rem',color:'var(--text2)',marginTop:4}}>El aula se <b>cierra sola</b> cuando pasa esta fecha (al día siguiente): los alumnos dejan de poder ingresar. También podés cerrarla antes con el botón "Cerrar".</div>
               </div>
               <div className="form-group">
                 <label>🧉 Fecha del examen (opcional)</label>
@@ -14180,10 +14194,12 @@ function App() {
           const { data: al } = await supabase.from('alumnos').select('*').eq('email', u.email).single();
           alumno = al;
 
-          // Si el aula del alumno fue cerrada, se cierra su sesión aunque la tuviera guardada.
+          // Si el aula del alumno fue cerrada (o pasó su fecha de fin), se cierra su sesión aunque la tuviera guardada.
           if (alumno?.aula_id) {
-            const { data: aula } = await supabase.from('aulas').select('estado').eq('id', alumno.aula_id).single();
-            if (aula?.estado === 'cerrada') {
+            const { data: aula } = await supabase.from('aulas').select('estado, fecha_fin').eq('id', alumno.aula_id).single();
+            const vencioFin = aula?.fecha_fin && aula.fecha_fin < hoyISOArg();
+            if (aula?.estado === 'cerrada' || vencioFin) {
+              if (vencioFin && aula?.estado !== 'cerrada') { try { await supabase.from('aulas').update({ estado: 'cerrada' }).eq('id', alumno.aula_id); } catch (_) {} }
               await supabase.auth.signOut();
               setAuth(null);
               setLoading(false);
