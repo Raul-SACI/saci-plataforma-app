@@ -94,7 +94,7 @@
   /* Layout */
   .app-shell { display: flex; min-height: 100vh; }
   .sidebar { width: 240px; background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; position: fixed; top: 0; left: 0; height: 100vh; z-index: 100; transition: transform 0.3s; }
-  .main-content { margin-left: 240px; flex: 1; min-height: 100vh; }
+  .main-content { margin-left: 240px; flex: 1; min-width: 0; min-height: 100vh; }
   .topbar { height: 64px; background: var(--topbar-bg); backdrop-filter: blur(12px); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 0 28px; position: sticky; top: 0; z-index: 50; transition: background 0.3s; }
   .page-content { padding: 28px; animation: fadeIn 0.4s ease; }
 
@@ -7999,11 +7999,17 @@ function AdminAlumnos({ aulaActiva }) {
     });
 
   // Mide el ancho real de la tabla para dimensionar la barra de scroll de arriba.
+  // Usa ResizeObserver para re-medir cuando el contenido cambia (p. ej. cargan los chips de notas).
   useEffect(() => {
-    const medir = () => { const el = tablaWrapRef.current; if (el) setAnchoTabla(el.scrollWidth || 0); };
+    const wrap = tablaWrapRef.current;
+    if (!wrap) return;
+    const medir = () => setAnchoTabla(wrap.scrollWidth || 0);
     medir();
+    let ro;
+    const table = wrap.querySelector('table');
+    if (window.ResizeObserver && table) { ro = new ResizeObserver(medir); ro.observe(table); }
     window.addEventListener('resize', medir);
-    return () => window.removeEventListener('resize', medir);
+    return () => { window.removeEventListener('resize', medir); if (ro) ro.disconnect(); };
   }, [filtered.length, loading]);
   // Sincroniza el scroll horizontal entre la barra de arriba y la tabla.
   const syncDesdeTop = () => { if (tablaWrapRef.current && topScrollRef.current) tablaWrapRef.current.scrollLeft = topScrollRef.current.scrollLeft; };
