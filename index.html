@@ -160,6 +160,12 @@
   .tabla-sticky th:nth-child(1), .tabla-sticky td:nth-child(1) { position: sticky; left: 0; z-index: 2; width: 44px; min-width: 44px; padding-left: 10px; padding-right: 10px; background: var(--surface); }
   .tabla-sticky th:nth-child(2), .tabla-sticky td:nth-child(2) { position: sticky; left: 44px; z-index: 2; background: var(--surface); box-shadow: 1px 0 0 var(--border); }
   .tabla-sticky thead th:nth-child(1), .tabla-sticky thead th:nth-child(2) { z-index: 3; background: var(--surface2); }
+  /* Barra de scroll horizontal SIEMPRE visible, arriba de la tabla */
+  .top-scrollbar { overflow-x: auto; overflow-y: hidden; height: 15px; margin-bottom: 6px; scrollbar-width: thin; scrollbar-color: var(--accent) var(--surface2); }
+  .top-scrollbar::-webkit-scrollbar { height: 12px; -webkit-appearance: none; }
+  .top-scrollbar::-webkit-scrollbar-track { background: var(--surface2); border-radius: 7px; }
+  .top-scrollbar::-webkit-scrollbar-thumb { background: var(--accent); border-radius: 7px; border: 2px solid var(--surface2); }
+  .top-scrollbar::-webkit-scrollbar-thumb:hover { background: var(--accent2); }
 
   /* Forms */
   .form-group { margin-bottom: 16px; }
@@ -7501,6 +7507,9 @@ function AdminAlumnos({ aulaActiva }) {
   const [planesAula, setPlanesAula] = useState(['Parcial', 'Final', 'Cursado Completo']); // planes del aula (para editar el plan del alumno)
   const toast = useToast();
   const fileRef = useRef();
+  const tablaWrapRef = useRef(null);   // contenedor con scroll horizontal de la tabla
+  const topScrollRef = useRef(null);   // barra de scroll espejada arriba de la tabla
+  const [anchoTabla, setAnchoTabla] = useState(0);
 
   const load = async () => {
     if (!aulaActiva) { setLoading(false); return; }
@@ -7989,6 +7998,17 @@ function AdminAlumnos({ aulaActiva }) {
       return orden === 'az' ? cmp : -cmp;
     });
 
+  // Mide el ancho real de la tabla para dimensionar la barra de scroll de arriba.
+  useEffect(() => {
+    const medir = () => { const el = tablaWrapRef.current; if (el) setAnchoTabla(el.scrollWidth || 0); };
+    medir();
+    window.addEventListener('resize', medir);
+    return () => window.removeEventListener('resize', medir);
+  }, [filtered.length, loading]);
+  // Sincroniza el scroll horizontal entre la barra de arriba y la tabla.
+  const syncDesdeTop = () => { if (tablaWrapRef.current && topScrollRef.current) tablaWrapRef.current.scrollLeft = topScrollRef.current.scrollLeft; };
+  const syncDesdeTabla = () => { if (tablaWrapRef.current && topScrollRef.current) topScrollRef.current.scrollLeft = tablaWrapRef.current.scrollLeft; };
+
   const todosVisiblesSeleccionados = filtered.length > 0 && filtered.every(a => seleccion.includes(a.id));
   const toggleTodosVisibles = () => {
     if (todosVisiblesSeleccionados) {
@@ -8079,7 +8099,12 @@ function AdminAlumnos({ aulaActiva }) {
           <button className="btn btn-ghost btn-sm" onClick={() => setSeleccion([])} disabled={saving}>Limpiar selección</button>
         </div>
       )}
-      <div className="table-wrap">
+      {filtered.length > 0 && (
+        <div ref={topScrollRef} className="top-scrollbar" onScroll={syncDesdeTop}>
+          <div style={{width: anchoTabla, height: 1}} />
+        </div>
+      )}
+      <div className="table-wrap" ref={tablaWrapRef} onScroll={syncDesdeTabla}>
         {filtered.length === 0 ? <Empty icon="👥" text="No hay alumnos" /> : (
           <table className="tabla-sticky">
             <thead><tr>
