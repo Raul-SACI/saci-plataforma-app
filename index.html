@@ -8459,6 +8459,9 @@ function AdminPagos({ aulaActiva }) {
   const [alumnos, setAlumnos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState(false);
+  const [proxModal, setProxModal] = useState(false);   // fijar "próximo pago" masivo a los incompletos
+  const [proxFecha, setProxFecha] = useState('');
+  const [proxSaving, setProxSaving] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [filterAlumno, setFilterAlumno] = useState('');
@@ -8735,6 +8738,26 @@ function AdminPagos({ aulaActiva }) {
   // Cobros pendientes: suma de lo que falta cobrar a los alumnos con pago incompleto.
   const totalPendiente = incompletos.reduce((s, x) => s + (x.r.falta || 0), 0);
 
+  // Fija de forma masiva el "próximo pago" de todos los incompletos (en su último pago de esta aula).
+  const abrirProxMasivo = () => { setProxFecha(''); setProxModal(true); };
+  const aplicarProxMasivo = async () => {
+    if (!proxFecha) return toast('Elegí la fecha del próximo pago', 'error');
+    setProxSaving(true);
+    try {
+      let ok = 0, sinPago = 0;
+      // pagos ya viene ordenado por fecha_pago desc, así que el primero de cada alumno es el último pago.
+      for (const { a } of incompletos) {
+        const ultimo = pagos.find(p => p.alumno_id === a.id);
+        if (!ultimo) { sinPago++; continue; }
+        const { error } = await supabase.from('pagos').update({ proximo_pago: proxFecha }).eq('id', ultimo.id);
+        if (!error) ok++;
+      }
+      toast(`Próximo pago fijado para ${ok} alumno${ok !== 1 ? 's' : ''}${sinPago ? ` · ${sinPago} sin pago previo` : ''} ✅`, 'success');
+      setProxModal(false); load();
+    } catch (e) { toast('No se pudo aplicar: ' + (e.message || ''), 'error'); }
+    finally { setProxSaving(false); }
+  };
+
   // Exportar a Excel: 3 hojas → pagos realizados, resumen por alumno y pendientes.
   const exportarExcelPagos = () => {
     if (!pagos.length) return toast('No hay pagos para exportar', 'error');
@@ -8907,7 +8930,10 @@ function AdminPagos({ aulaActiva }) {
       {/* Alumnos que pagaron una parte pero les falta completar */}
       {hayPrecios && incompletos.length > 0 && (
         <div className="card" style={{padding:'16px 20px',marginBottom:20,borderColor:'var(--accent2)',background:'rgba(255,101,132,0.06)'}}>
-          <div style={{fontSize:'0.82rem',fontWeight:700,textTransform:'uppercase',letterSpacing:'0.06em',color:'var(--accent2)',marginBottom:10}}>💸 Pagos incompletos ({incompletos.length})</div>
+          <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:10,flexWrap:'wrap',marginBottom:10}}>
+            <div style={{fontSize:'0.82rem',fontWeight:700,textTransform:'uppercase',letterSpacing:'0.06em',color:'var(--accent2)'}}>💸 Pagos incompletos ({incompletos.length})</div>
+            <button className="btn btn-ghost btn-sm" onClick={abrirProxMasivo}>📅 Fijar próximo pago a todos</button>
+          </div>
           <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
             {incompletos.map(({ a, r }) => (
               <button key={a.id} onClick={() => { setForm({ ...emptyForm, alumno_id: a.id, plan: r.plan || 'Cursado Completo' }); setEditing(null); setAplicarDesc(false); setModal(true); }} className="btn btn-ghost btn-sm" title="Registrar el pago que falta" style={{display:'flex',alignItems:'center',gap:6}}>
@@ -9107,6 +9133,21 @@ function AdminPagos({ aulaActiva }) {
         </Modal>
       )}
 
+      {proxModal && (
+        <Modal title="📅 Próximo pago a los incompletos" onClose={() => setProxModal(false)}>
+          <div style={{fontSize:'0.84rem',color:'var(--text2)',marginBottom:12,lineHeight:1.5}}>
+            Fija la fecha del <b>próximo pago</b> para los <b>{incompletos.length}</b> alumno{incompletos.length !== 1 ? 's' : ''} con pago incompleto. Se guarda en el <b>último pago</b> de cada uno. Les llega el recordatorio automático a medida que se acerque.
+          </div>
+          <div className="form-group">
+            <label>Fecha del próximo pago</label>
+            <input type="date" value={proxFecha} onChange={e => setProxFecha(e.target.value)} />
+          </div>
+          <div className="modal-footer">
+            <button className="btn btn-ghost" onClick={() => setProxModal(false)} disabled={proxSaving}>Cancelar</button>
+            <button className="btn btn-primary" onClick={aplicarProxMasivo} disabled={proxSaving || !proxFecha}>{proxSaving ? '⏳ Aplicando...' : `📅 Fijar a los ${incompletos.length}`}</button>
+          </div>
+        </Modal>
+      )}
       {modal && (
         <Modal title={editing ? '✏️ Editar pago' : '➕ Registrar pago'} onClose={() => { setModal(false); setEditing(null); setForm(emptyForm); setAplicarDesc(false); }}>
           {/* Alumno */}
