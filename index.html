@@ -156,6 +156,10 @@
   td { padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 0.86rem; }
   tr:last-child td { border-bottom: none; }
   tr:hover td { background: var(--table-hover); }
+  /* Columnas fijas (checkbox + Nombre) al deslizar horizontalmente */
+  .tabla-sticky th:nth-child(1), .tabla-sticky td:nth-child(1) { position: sticky; left: 0; z-index: 2; width: 44px; min-width: 44px; padding-left: 10px; padding-right: 10px; background: var(--surface); }
+  .tabla-sticky th:nth-child(2), .tabla-sticky td:nth-child(2) { position: sticky; left: 44px; z-index: 2; background: var(--surface); box-shadow: 1px 0 0 var(--border); }
+  .tabla-sticky thead th:nth-child(1), .tabla-sticky thead th:nth-child(2) { z-index: 3; background: var(--surface2); }
 
   /* Forms */
   .form-group { margin-bottom: 16px; }
@@ -8077,7 +8081,7 @@ function AdminAlumnos({ aulaActiva }) {
       )}
       <div className="table-wrap">
         {filtered.length === 0 ? <Empty icon="👥" text="No hay alumnos" /> : (
-          <table>
+          <table className="tabla-sticky">
             <thead><tr>
               <th style={{width:36,textAlign:'center'}}>
                 <input type="checkbox" checked={todosVisiblesSeleccionados} onChange={toggleTodosVisibles} title="Seleccionar todos" style={{cursor:'pointer'}} />
