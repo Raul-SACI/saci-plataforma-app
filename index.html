@@ -2235,7 +2235,11 @@ function AdminPlanificacion({ aulaActiva }) {
       else { const { error } = await supabase.from('planificacion_docente').insert(payload); if (error) throw error; }
       if (modal.id) await supabase.from('planificacion_docente').delete().eq('id', modal.id);
       toast(`Movido al ${moverFecha.split('-').reverse().join('/')} ✅`, 'success');
-      setModal(null); load();
+      setModal(null);
+      // Si el día destino es de otro mes, saltamos a ese mes para que se vea lo movido.
+      const [dy, dm] = moverFecha.split('-').map(Number);
+      if ((dm - 1) !== mes || dy !== año) { setMes(dm - 1); setAño(dy); }
+      else load();
     } catch (e) { toast('No se pudo mover: ' + (e.message || ''), 'error'); }
     finally { setMoviendoDia(false); }
   };
